@@ -135,13 +135,32 @@ function readTime(s) {
 }
 
 /**
- * Pull a time zone out of a phrase: "(America/Santiago)", "(UTC)", trailing "UTC".
- * Returns { tz, rest } where tz may be null.
+ * Pull a time zone out of a phrase: "(America/Santiago)", "(UTC)", "(UTC+9)",
+ * trailing "UTC". Returns { tz, rest, unknownOffset } where tz may be null.
+ *
+ * Only Area/City names and UTC/GMT (with an optional whole-hour offset) are
+ * trusted. Abbreviations are ambiguous: ICU accepts "BST" but reads it as
+ * Asia/Dhaka, not British Summer Time. Those fall back to the local zone.
  */
 export function extractTimeZone(phrase) {
+  const offset = /\(?\b(?:UTC|GMT)\s*([+-−])\s*(\d{1,2})(?::?(\d{2}))?\)?/i.exec(phrase);
+  if (offset) {
+    const h = Number(offset[2]);
+    const m = offset[3] ? Number(offset[3]) : 0;
+    const rest = phrase.replace(offset[0], ' ');
+    // Etc/GMT zones only exist for whole hours, and their sign is inverted.
+    if (m !== 0 || h > 14) return { tz: null, rest, unknownOffset: true };
+    if (h === 0) return { tz: 'UTC', rest };
+    const sign = offset[1] === '+' ? '-' : '+';
+    return { tz: `Etc/GMT${sign}${h}`, rest };
+  }
   const paren = /\(\s*([A-Za-z][A-Za-z0-9_+\-]*(?:\/[A-Za-z0-9_+\-]+)*)\s*\)/.exec(phrase);
-  if (paren && isValidTimeZone(paren[1])) {
-    return { tz: paren[1], rest: phrase.replace(paren[0], ' ') };
+  if (paren) {
+    const name = paren[1];
+    const rest = phrase.replace(paren[0], ' ');
+    if (/^(UTC|GMT|Etc\/UTC)$/i.test(name)) return { tz: 'UTC', rest };
+    if (name.includes('/') && isValidTimeZone(name)) return { tz: name, rest };
+    return { tz: null, rest }; // abbreviation: use the local zone
   }
   const bare = /\b(UTC|GMT)\b/.exec(phrase);
   if (bare) return { tz: 'UTC', rest: phrase.replace(bare[0], ' ') };
@@ -161,7 +180,8 @@ export function extractTimeZone(phrase) {
  */
 export function resolveResetPhrase(phrase, now, defaultTz = localTimeZone()) {
   if (!phrase) return null;
-  const { tz: namedTz, rest } = extractTimeZone(phrase);
+  const { tz: namedTz, rest, unknownOffset } = extractTimeZone(phrase);
+  if (unknownOffset) return null; // e.g. UTC+5:30: better to back off than guess
   const tz = namedTz || defaultTz;
   const s = rest.replace(/(\d)(st|nd|rd|th)\b/gi, '$1').replace(/\s+/g, ' ').trim();
   const today = partsIn(now, tz);
@@ -206,6 +226,11 @@ export function resolveResetPhrase(phrase, now, defaultTz = localTimeZone()) {
       if (wd === want && candidate > now - 5 * MINUTE) return candidate;
     }
     return null;
+  }
+
+  // "tomorrow at 11am"
+  if (/\btomorrow\b/i.test(s)) {
+    return zonedToEpoch({ ...addDays(today, 1), hour: time.hour, minute: time.minute }, tz);
   }
 
   // Time only: today, or tomorrow if that has already passed.

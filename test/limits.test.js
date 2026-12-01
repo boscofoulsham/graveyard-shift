@@ -182,3 +182,32 @@ test('DST: 1:30am on the day London clocks go back resolves to the first 1:30', 
   const ms = parseResetTime('resets 1:30am (Europe/London)', at('2026-10-24T22:00:00Z'), 'UTC');
   assert.ok(['2026-10-25T00:30:00.000Z', '2026-10-25T01:30:00.000Z'].includes(iso(ms)), iso(ms));
 });
+
+// --- 12am / 12pm: the easiest thing to get wrong in a 12-hour clock
+
+test('12am is midnight and 12pm is noon (Claude form)', () => {
+  expectLimit("You've hit your session limit · resets 12am", '2026-12-01T22:00:00Z', 'UTC', '2026-12-02T00:00:00.000Z');
+  expectLimit("You've hit your session limit · resets 12pm", '2026-12-01T09:00:00Z', 'UTC', '2026-12-01T12:00:00.000Z');
+  expectLimit("You've hit your session limit · resets 12:30am", '2026-12-01T22:00:00Z', 'UTC', '2026-12-02T00:30:00.000Z');
+  expectLimit("You've hit your session limit · resets 12:45pm", '2026-12-01T09:00:00Z', 'UTC', '2026-12-01T12:45:00.000Z');
+});
+
+test('12 AM / 12 PM in the Codex forms', () => {
+  expectLimit('You’ve hit your usage limit. Try again at 12:10 AM.', '2026-12-01T23:00:00Z', 'UTC', '2026-12-02T00:10:00.000Z');
+  expectLimit('You’ve hit your usage limit. Try again at 12:10 PM.', '2026-12-01T09:00:00Z', 'UTC', '2026-12-01T12:10:00.000Z');
+  expectLimit('You’ve hit your usage limit. Try again at Dec 2nd, 2026 12:00 AM.', '2026-12-01T09:00:00Z', 'UTC', '2026-12-02T00:00:00.000Z');
+});
+
+// --- zone strings that are not Area/City names
+
+test('offset zones are read as offsets; unknown abbreviations fall back to local time', () => {
+  expectLimit("You've hit your limit · resets 5pm (UTC+9)", '2026-12-01T01:00:00Z', 'Europe/Paris', '2026-12-01T08:00:00.000Z');
+  // BST would be Asia/Dhaka to ICU; we use the machine zone instead.
+  expectLimit("You've hit your limit · resets 5pm (BST)", '2026-07-01T08:00:00Z', 'Europe/London', '2026-07-01T16:00:00.000Z');
+  // Half-hour offsets: no reset time rather than a wrong one.
+  expectLimit("You've hit your limit · resets 5pm (GMT+5:30)", '2026-12-01T01:00:00Z', 'UTC', null);
+});
+
+test('"tomorrow at 11am" is tomorrow', () => {
+  expectLimit('Usage limit reached · limit resets tomorrow at 11am', '2026-12-01T10:00:00Z', 'UTC', '2026-12-02T11:00:00.000Z');
+});
