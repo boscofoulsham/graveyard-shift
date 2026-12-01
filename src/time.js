@@ -35,8 +35,8 @@ export function parseDuration(input) {
 
 export function formatDuration(ms) {
   if (ms < 0) ms = 0;
+  if (ms < MINUTE) return `${Math.round(ms / 1000)}s`;
   const totalMin = Math.round(ms / MINUTE);
-  if (totalMin < 1) return `${Math.round(ms / 1000)}s`;
   const d = Math.floor(totalMin / (24 * 60));
   const h = Math.floor((totalMin % (24 * 60)) / 60);
   const m = totalMin % 60;
