@@ -1,0 +1,43 @@
+{
+  "name": "graveyard-shift",
+  "version": "0.1.0",
+  "description": "Let a coding agent (Claude Code or Codex CLI) work through the night: when it stops on a usage limit, wait for the reset and resume the same session.",
+  "type": "module",
+  "bin": {
+    "graveyard-shift": "bin/graveyard-shift.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/boscofoulsham/graveyard-shift"
+  },
+  "homepage": "https://github.com/boscofoulsham/graveyard-shift#readme",
+  "bugs": {
+    "url": "https://github.com/boscofoulsham/graveyard-shift/issues"
+  },
+  "keywords": [
+    "claude-code",
+    "codex",
+    "codex-cli",
+    "ai-agent",
+    "coding-agent",
+    "usage-limit",
+    "rate-limit",
+    "resume",
+    "overnight",
+    "cli"
+  ],
+  "author": "Bosco Foulsham",
+  "license": "MIT"
+}

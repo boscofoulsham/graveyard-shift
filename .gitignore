@@ -1,0 +1,5 @@
+node_modules/
+.graveyard-shift/
+*.log
+.DS_Store
+coverage/
