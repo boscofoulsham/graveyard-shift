@@ -278,10 +278,13 @@ export async function runShift(options, io) {
 
       const ms = plan.wakeAt - now;
       waits += 1;
-      waitedMs += ms;
       log.write('wait', { shift: id, ms, wakeAt: new Date(plan.wakeAt).toISOString(), source: plan.source });
       print(`[graveyard-shift] waiting ${formatDuration(ms)} until ${clockStr(plan.wakeAt)}${plan.source === 'reset' ? '' : ` (${plan.source === 'backoff' ? 'no reset time, backing off' : 'stated reset already passed, backing off'})`}. Ctrl+C to stop.`);
-      await clock.sleepUntil(plan.wakeAt, opts.signal);
+      try {
+        await clock.sleepUntil(plan.wakeAt, opts.signal);
+      } finally {
+        waitedMs += clock.now() - now; // what was actually waited, even if cut short
+      }
       resumes += 1;
       nextPrompt = opts.resumePrompt;
     }

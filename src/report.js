@@ -58,7 +58,8 @@ export function summarise(shift) {
     resumes: attempts.filter((a) => a.resume).length,
     limits: attempts.filter((a) => a.outcome === 'limit').length,
     waits: waits.length,
-    waitedMs: waits.reduce((s, w) => s + (w.ms || 0), 0),
+    // Actual time waited (shift_end), else the planned waits for a shift still running.
+    waitedMs: endEv?.waitedMs ?? waits.reduce((s, w) => s + (w.ms || 0), 0),
     checks: checks.map((c) => ({ at: c.ts, passed: c.passed, exitCode: c.exitCode })),
     doneWhen: start.doneWhen || null,
     attempts,
