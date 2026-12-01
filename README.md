@@ -52,7 +52,7 @@ graveyard-shift report: claude shift started Tue 1 Dec 23:10
 
 ## Quickstart
 
-You need Node 18+ and either `claude` or `codex` installed and logged in.
+You need Node 22+ and either `claude` or `codex` installed and logged in.
 
 ```sh
 # Claude Code
