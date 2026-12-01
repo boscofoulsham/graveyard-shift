@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, mkdtempSync, chmodSync, statSync } from 'node:fs';
+import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { AGENTS } from './agents.js';
 import { clockFromEnv } from './clock.js';
@@ -19,6 +20,7 @@ wait for the reset and resume the same session.
 Usage
   graveyard-shift run --agent <claude|codex> [options] -- "<prompt>" [agent args...]
   graveyard-shift report [--all] [--json]
+  graveyard-shift demo      watch a night play out with a fake agent (no account, no usage)
 
 Everything after the prompt goes to the agent as-is. graveyard-shift adds no
 permission or sandbox flags; your agent's own settings decide what it may do.
@@ -196,8 +198,10 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, stdou
     return 0;
   }
 
+  if (cmd === 'demo') return demo({ env, stdout, stderr });
+
   if (cmd !== 'run') {
-    stderr.write(`graveyard-shift: unknown command "${cmd}". Use run or report.\n`);
+    stderr.write(`graveyard-shift: unknown command "${cmd}". Use run, report or demo.\n`);
     return EXIT.usage;
   }
 
@@ -252,4 +256,40 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, stdou
     notify('graveyard-shift', `${opts.agent.name}: ${reasonText(result.reason)} after ${result.attempts} run${result.attempts === 1 ? '' : 's'}`);
   }
   return result.exitCode;
+}
+
+// `graveyard-shift demo`: a full shift against the bundled fake agent, on a
+// fake clock starting at 23:10 tonight, in a throwaway temp folder.
+async function demo({ env, stdout, stderr }) {
+  const work = mkdtempSync(join(tmpdir(), 'graveyard-shift-demo-'));
+  const fake = fileURLToPath(new URL('../test/fixtures/fake-agent.js', import.meta.url));
+  // npm may unpack the fixture without its executable bit.
+  try {
+    if (!(statSync(fake).mode & 0o100)) chmodSync(fake, 0o755);
+  } catch {
+    stderr.write(`graveyard-shift: can't make ${fake} executable; run: chmod +x "${fake}"\n`);
+    return EXIT.usage;
+  }
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const tonight = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T23:10:00`; // local time
+  stdout.write(`Demo: a fake agent hits a usage limit at 23:10 and resets at 3am. The clock is fake, so the wait takes no time.\nNothing real is run and no usage is spent. Working folder: ${work}\n\n`);
+  return main(
+    [
+      'run', '--agent', 'claude', '--bin', fake, '--until', '07:00', '--done-when', 'test -f .fake/done.marker',
+      '--', 'Fix the failing tests in src/', '--permission-mode', 'acceptEdits',
+    ],
+    {
+      cwd: work,
+      stdout,
+      stderr,
+      env: {
+        ...env,
+        GRAVEYARD_SHIFT_FAKE_NOW: new Date(tonight).toISOString(),
+        FAKE_AGENT_STATE: join(work, '.fake'),
+        FAKE_AGENT_SCENARIO: 'limit,success+mark',
+        FAKE_RESET: '3am',
+      },
+    },
+  );
 }

@@ -9,11 +9,12 @@
   "files": [
     "bin/",
     "src/",
+    "test/fixtures/fake-agent.js",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test --test-concurrency=1 test/*.test.js test/review/*.test.js"
   },
   "engines": {
     "node": ">=18"
