@@ -72,7 +72,9 @@ test('unicode prompt reaches the agent byte for byte', () => {
   const p = 'Réparer les tests 🌙 修复测试 اختبار é ‍👩‍💻 "quotes" $HOME `ls` \\n';
   const r = runCli(claudeArgs('--', p));
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.calls[0].args[1], p);
+  // Builder change for M4: the prompt now goes on stdin, not argv.
+  assert.equal(r.calls[0].stdin, p);
+  assert.ok(!r.calls[0].args.includes(p));
 });
 
 test('report does not cut an emoji in half when shortening the task', () => {

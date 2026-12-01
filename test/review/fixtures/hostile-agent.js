@@ -22,7 +22,12 @@ mkdirSync(state, { recursive: true });
 const counter = join(state, 'count');
 const n = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
 writeFileSync(counter, String(n + 1));
-appendFileSync(join(state, 'calls.jsonl'), `${JSON.stringify({ args, cwd: process.cwd(), pid: process.pid })}\n`);
+// The prompt arrives on stdin (builder change for M4); record it too.
+let stdin = '';
+try {
+  stdin = readFileSync(0, 'utf8');
+} catch {}
+appendFileSync(join(state, 'calls.jsonl'), `${JSON.stringify({ args, stdin, cwd: process.cwd(), pid: process.pid })}\n`);
 
 const steps = (process.env.HOSTILE_SCENARIO || 'success').split(',');
 const step = steps[Math.min(n, steps.length - 1)];

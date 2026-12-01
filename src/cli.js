@@ -5,7 +5,8 @@ import { AGENTS } from './agents.js';
 import { clockFromEnv } from './clock.js';
 import { runShift, DEFAULTS, EXIT, reasonText } from './shift.js';
 import { report, shiftsFromEvents, formatShift } from './report.js';
-import { readLog } from './log.js';
+import { readLog, ensureStateDir } from './log.js';
+import { killAllChildren } from './proc.js';
 import { parseDuration, resolveUntil, formatClock, localTimeZone } from './time.js';
 import { notify } from './notify.js';
 
@@ -37,6 +38,8 @@ run options
   --backoff <dur>         first wait when no reset time is given (default 30m);
                           doubles each time, up to --max-backoff (default 2h)
   --max-wait <dur>        stop instead of waiting longer than this (default 12h)
+  --check-timeout <dur>   a --done-when check running longer counts as failed
+                          (default 30m)
   --bin <path>            agent executable (default: claude / codex on PATH)
   --notify                desktop notification when the shift ends
   --raw                   print the agent's raw JSON lines
@@ -47,14 +50,18 @@ report options
   --json                  machine-readable
 
 Durations: 90s, 15m, 2h, 1h30m.
-Exit codes: 0 done, 1 agent error, 2 bad usage, 3 stopped by a stop condition, 130 Ctrl+C.
+Exit codes: 0 done, 1 agent error, 2 bad usage, 3 stopped by a stop condition,
+130 Ctrl+C (143 SIGTERM, 129 SIGHUP).
 `;
 
 class UsageError extends Error {}
 
+// Conventional 128 + signal number.
+const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+
 const VALUE_FLAGS = new Set([
   '--agent', '--prompt', '--prompt-file', '--until', '--max-resumes', '--done-when', '--resume-prompt',
-  '--buffer', '--backoff', '--max-backoff', '--max-wait', '--bin', '--dir', '--min-wait',
+  '--buffer', '--backoff', '--max-backoff', '--max-wait', '--bin', '--dir', '--min-wait', '--check-timeout',
 ]);
 const BOOL_FLAGS = new Set(['--notify', '--raw', '--all', '--json', '--help', '-h', '--version', '-v']);
 
@@ -69,6 +76,7 @@ export function parseArgs(argv) {
     if (a.startsWith('--') && a.includes('=')) {
       const [k, ...v] = a.split('=');
       if (!VALUE_FLAGS.has(k)) throw new UsageError(`Unknown option ${k}`);
+      if (!v.join('=')) throw new UsageError(`${k} needs a value`);
       out.flags[k] = v.join('=');
       continue;
     }
@@ -102,12 +110,16 @@ export function buildRunOptions(parsed, { cwd, now, tz = localTimeZone() }) {
     prompt = userArgs.shift();
   }
   if (!String(prompt).trim()) throw new UsageError('The prompt is empty.');
+  if (agent.maxPromptBytes && Buffer.byteLength(prompt) > agent.maxPromptBytes) {
+    throw new UsageError(`The prompt is too large for ${agent.name} (${Buffer.byteLength(prompt)} bytes; its stdin limit is ${agent.maxPromptBytes}).`);
+  }
   if (parsed._.length) throw new UsageError(`Unexpected argument "${parsed._[0]}". Put the prompt after --.`);
   const clash = agent.checkUserArgs(userArgs);
   if (clash) throw new UsageError(clash);
 
   const num = (k, d) => {
     if (f[k] == null) return d;
+    if (!String(f[k]).trim()) throw new UsageError(`${k} needs a value`);
     const n = Number(f[k]);
     if (!Number.isInteger(n) || n < 0) throw new UsageError(`${k} must be a whole number`);
     return n;
@@ -129,12 +141,19 @@ export function buildRunOptions(parsed, { cwd, now, tz = localTimeZone() }) {
     }
   }
 
+  const baseDir = f['--dir'] ? resolve(cwd, f['--dir']) : cwd;
+  try {
+    ensureStateDir(baseDir);
+  } catch (e) {
+    throw new UsageError(`can't use ${baseDir} for the log (${e.code || e.message}). Check --dir.`);
+  }
+
   return {
     agent,
     prompt,
     userArgs,
     cwd,
-    baseDir: f['--dir'] ? resolve(cwd, f['--dir']) : cwd,
+    baseDir,
     bin: f['--bin'] || null,
     untilAt,
     maxResumes: num('--max-resumes', DEFAULTS.maxResumes),
@@ -144,6 +163,7 @@ export function buildRunOptions(parsed, { cwd, now, tz = localTimeZone() }) {
     backoffMs: dur('--backoff', DEFAULTS.backoffMs),
     maxBackoffMs: dur('--max-backoff', DEFAULTS.maxBackoffMs),
     maxWaitMs: dur('--max-wait', DEFAULTS.maxWaitMs),
+    checkTimeoutMs: dur('--check-timeout', DEFAULTS.checkTimeoutMs),
     minWaitMs: Math.max(dur('--min-wait', DEFAULTS.minWaitMs), 60_000), // floor: never retry within a minute
     raw: !!f['--raw'],
     notify: !!f['--notify'],
@@ -191,16 +211,24 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, stdou
     return EXIT.usage;
   }
 
+  // First signal: stop the shift. The agent gets SIGINT, then SIGTERM and
+  // SIGKILL if it doesn't exit (see proc.js). A second signal force-quits,
+  // killing the agent's whole process group first so nothing is orphaned.
   const controller = new AbortController();
   let interrupts = 0;
-  const onSigint = () => {
+  let stopSignal = null;
+  const onSignal = (sig) => {
     interrupts += 1;
-    if (interrupts > 1) process.exit(EXIT.interrupted);
-    stderr.write('\n[graveyard-shift] stopping (Ctrl+C again to force)\n');
+    stopSignal = stopSignal || sig;
+    if (interrupts > 1) {
+      killAllChildren('SIGKILL').then(() => process.exit(SIGNAL_EXIT[stopSignal] || EXIT.interrupted));
+      return;
+    }
+    stderr.write(`\n[graveyard-shift] stopping (${sig === 'SIGINT' ? 'Ctrl+C' : sig} again to force)\n`);
     controller.abort();
   };
-  process.on('SIGINT', onSigint);
-  process.on('SIGTERM', onSigint);
+  const handlers = Object.fromEntries(['SIGINT', 'SIGTERM', 'SIGHUP'].map((sig) => [sig, () => onSignal(sig)]));
+  for (const [sig, h] of Object.entries(handlers)) process.on(sig, h);
 
   if (opts.untilAt) say(`[graveyard-shift] no resumes after ${formatClock(opts.untilAt, clock.now(), opts.tz)}`);
 
@@ -212,9 +240,9 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, stdou
       printErr: (s) => stderr.write(s),
     });
   } finally {
-    process.off('SIGINT', onSigint);
-    process.off('SIGTERM', onSigint);
+    for (const [sig, h] of Object.entries(handlers)) process.off(sig, h);
   }
+  if (result.reason === 'interrupted' && stopSignal) result.exitCode = SIGNAL_EXIT[stopSignal] || result.exitCode;
 
   const shifts = shiftsFromEvents(readLog(opts.baseDir)).filter((s) => s.id === result.shift);
   say('');

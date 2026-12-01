@@ -3,6 +3,7 @@
 import { readLog } from './log.js';
 import { formatDuration, localTimeZone, wallClock } from './time.js';
 import { reasonText } from './shift.js';
+import { cut } from './agents.js';
 
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -71,7 +72,7 @@ export function formatShift(s, tz = localTimeZone()) {
   const running = !s.endedAt;
   const dur = s.endedAt && s.startedAt ? formatDuration(Date.parse(s.endedAt) - Date.parse(s.startedAt)) : null;
   lines.push(`graveyard-shift report: ${s.agent || '?'} shift started ${stamp(s.startedAt, tz)}`);
-  if (s.prompt) lines.push(`  task      ${s.prompt.length > 90 ? `${s.prompt.slice(0, 89)}…` : s.prompt}`);
+  if (s.prompt) lines.push(`  task      ${cut(s.prompt.replace(/\s+/g, ' '), 90)}`);
   lines.push(`  ended     ${running ? 'still running (or killed without a goodbye)' : `${stamp(s.endedAt, tz)}  (${dur})`}`);
   if (!running) lines.push(`  outcome   ${reasonText(s.reason)}${s.exitCode != null ? `  [exit ${s.exitCode}]` : ''}`);
   lines.push(`  runs      ${s.runs} (${s.runs ? 1 : 0} start + ${s.resumes} resume${s.resumes === 1 ? '' : 's'})`);
@@ -87,7 +88,7 @@ export function formatShift(s, tz = localTimeZone()) {
     for (const a of s.attempts) {
       let line = `  #${a.n}  ${hhmm(a.startedAt, tz)} → ${a.endedAt ? hhmm(a.endedAt, tz) : '…'}  ${a.outcome || 'running'}`;
       if (a.outcome === 'limit') line += a.resetAt ? `  (reset ${hhmm(a.resetAt, tz)})` : '  (no reset time)';
-      if (a.outcome === 'error' && a.message) line += `  ${String(a.message).slice(0, 80)}`;
+      if (a.outcome === 'error' && a.message) line += `  ${cut(String(a.message).replace(/\s+/g, ' '), 80)}`;
       lines.push(line);
     }
   }

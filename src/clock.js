@@ -12,7 +12,6 @@ function abortError() {
 
 export function realClock() {
   return {
-    fake: false,
     now: () => Date.now(),
     sleepUntil(target, signal) {
       return new Promise((resolve, reject) => {
@@ -47,7 +46,6 @@ export function fakeClock(startMs) {
   let skipped = 0;
   const now = () => startMs + (Date.now() - realStart) + skipped;
   return {
-    fake: true,
     now,
     sleeps: [],
     async sleepUntil(target, signal) {

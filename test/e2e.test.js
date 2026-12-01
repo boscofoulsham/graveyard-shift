@@ -34,9 +34,13 @@ function run(args, { env = {}, cwd } = {}) {
   const calls = existsSync(callsFile)
     ? readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
     : [];
+  const promptsFile = join(state, 'prompts.jsonl');
+  const prompts = existsSync(promptsFile)
+    ? readFileSync(promptsFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    : [];
   const logFile = join(dir, '.graveyard-shift', 'log.jsonl');
   const log = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
-  return { ...r, dir, state, calls, log };
+  return { ...r, dir, state, calls, prompts, log };
 }
 
 test('claude: limit with reset time, then success, resumes the same session', () => {
@@ -47,7 +51,11 @@ test('claude: limit with reset time, then success, resumes the same session', ()
   assert.equal(r.calls.length, 2);
 
   const [first, second] = r.calls;
-  assert.deepEqual(first.slice(0, 5), ['-p', 'fix the failing tests', '--output-format', 'stream-json', '--verbose']);
+  assert.deepEqual(first.slice(0, 4), ['-p', '--output-format', 'stream-json', '--verbose']);
+  // The prompt goes on stdin, never argv, so "-x" prompts and huge prompts are safe.
+  assert.equal(r.prompts[0], 'fix the failing tests');
+  assert.ok(!first.includes('fix the failing tests'));
+  assert.match(r.prompts[1], /usage limit has reset/);
   const sid = first[first.indexOf('--session-id') + 1];
   assert.match(sid, /^[0-9a-f-]{36}$/);
   assert.equal(second[second.indexOf('--resume') + 1], sid);
@@ -89,8 +97,9 @@ test('codex: limit then success resumes the thread with `exec --json resume <id>
     env: { FAKE_AGENT_SCENARIO: 'limit,success', FAKE_RESET: '6:34 AM' },
   });
   assert.equal(r.status, 0, r.stderr + r.stdout);
-  assert.deepEqual(r.calls[0], ['exec', '--json', '--sandbox', 'workspace-write', 'fix the failing tests']);
-  assert.deepEqual(r.calls[1].slice(0, 6), ['exec', '--json', '--sandbox', 'workspace-write', 'resume', '0199a213-81c0-7800-8aa1-bbab2a035a53']);
+  assert.deepEqual(r.calls[0], ['exec', '--json', '--sandbox', 'workspace-write', '-']);
+  assert.deepEqual(r.calls[1], ['exec', '--json', '--sandbox', 'workspace-write', 'resume', '0199a213-81c0-7800-8aa1-bbab2a035a53', '-']);
+  assert.equal(r.prompts[0], 'fix the failing tests');
   assert.equal(r.log.find((e) => e.type === 'limit').resetAt, '2026-12-02T06:34:00.000Z');
 });
 
@@ -111,7 +120,7 @@ test('--done-when keeps the agent going until the check passes', () => {
   });
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.equal(r.calls.length, 3);
-  assert.match(r.calls[1][1], /still fails/);
+  assert.match(r.prompts[1], /still fails/);
   assert.equal(r.log.at(-1).reason, 'done_when_passed');
 });
 

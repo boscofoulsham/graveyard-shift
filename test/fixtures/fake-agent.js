@@ -36,6 +36,12 @@ const counterFile = join(stateDir, 'count');
 const n = existsSync(counterFile) ? Number(readFileSync(counterFile, 'utf8')) : 0;
 writeFileSync(counterFile, String(n + 1));
 appendFileSync(join(stateDir, 'calls.jsonl'), `${JSON.stringify(args)}\n`);
+// Both CLIs get the prompt on stdin (claude -p with no prompt argument; codex exec "-").
+let stdin = '';
+try {
+  stdin = readFileSync(0, 'utf8');
+} catch {}
+appendFileSync(join(stateDir, 'prompts.jsonl'), `${JSON.stringify(stdin)}\n`);
 
 const steps = (process.env.FAKE_AGENT_SCENARIO || 'success').split(',');
 const step = steps[Math.min(n, steps.length - 1)];
@@ -49,6 +55,10 @@ else claude();
 function claude() {
   if (!args.includes('-p') || !args.includes('stream-json') || !args.includes('--verbose')) {
     process.stderr.write('Error: When using --print, --output-format=stream-json requires --verbose\n');
+    process.exit(1);
+  }
+  if (!stdin.trim()) {
+    process.stderr.write('Error: Input must be provided either through stdin or as a prompt argument when using --print\n');
     process.exit(1);
   }
   const idx = (f) => args.indexOf(f);
@@ -146,12 +156,12 @@ function claude() {
 }
 
 function codex() {
-  if (!args.includes('--json')) {
-    process.stderr.write('expected --json\n');
+  if (!args.includes('--json') || args[args.length - 1] !== '-' || !stdin.trim()) {
+    process.stderr.write('expected --json and the prompt on stdin via "-"\n');
     process.exit(2);
   }
   const r = args.indexOf('resume');
-  const threadId = r >= 0 && args[r + 1] !== '--last' ? args[r + 1] : '0199a213-81c0-7800-8aa1-bbab2a035a53';
+  const threadId = r >= 0 ? args[r + 1] : '0199a213-81c0-7800-8aa1-bbab2a035a53';
   out({ type: 'thread.started', thread_id: threadId });
   out({ type: 'turn.started' });
   const cmd = { id: 'item_0', type: 'command_execution', command: "bash -lc 'npm test'", aggregated_output: '', exit_code: null, status: 'in_progress' };

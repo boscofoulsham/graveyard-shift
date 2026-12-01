@@ -28,8 +28,10 @@ function setup({ steps, checks = [], start = '2026-12-01T23:00:00Z', ...opts }) 
   const clock = fakeClock(Date.parse(start));
   const calls = [];
   const checkCalls = [];
-  const runAgent = async ({ args, onLine }) => {
+  const prompts = [];
+  const runAgent = async ({ args, input, onLine }) => {
     calls.push(args);
+    prompts.push(input);
     const run = steps[Math.min(calls.length - 1, steps.length - 1)];
     for (const l of run.lines) onLine(JSON.stringify(l));
     return { exitCode: run.exitCode, signal: null, stderr: '' };
@@ -44,7 +46,7 @@ function setup({ steps, checks = [], start = '2026-12-01T23:00:00Z', ...opts }) 
       { agent: claude, prompt: 'fix it', cwd: dir, baseDir: dir, tz: 'UTC', ...opts },
       { clock, runAgent, runCheck, print: () => {} },
     );
-  return { dir, clock, calls, checkCalls, go };
+  return { dir, clock, calls, prompts, checkCalls, go };
 }
 
 test('finishes when the agent finishes', async () => {
@@ -110,7 +112,7 @@ test('--done-when failing after the agent finishes resumes with the failure', as
   const r = await s.go();
   assert.equal(r.reason, 'done_when_passed');
   assert.equal(s.calls.length, 2);
-  const resumePrompt = s.calls[1][1];
+  const resumePrompt = s.prompts[1];
   assert.match(resumePrompt, /npm test/);
   assert.match(resumePrompt, /1 test failing/);
   assert.equal(s.clock.sleeps.length, 0, 'no wait needed when the agent was not limited');
@@ -167,7 +169,7 @@ test('codex: resumes by thread id', async () => {
   const r = await runShift({ agent: codex, prompt: 'p', cwd: dir, baseDir: dir, tz: 'UTC' }, { clock, runAgent, print: () => {} });
   assert.equal(r.reason, 'agent_finished');
   assert.deepEqual(calls[1].slice(0, 2), ['exec', '--json']);
-  assert.deepEqual(calls[1].slice(-3, -1), ['resume', 'th_1']);
+  assert.deepEqual(calls[1].slice(-3), ['resume', 'th_1', '-']);
 });
 
 test('every shift writes start, attempts and end to log.jsonl', async () => {
@@ -184,4 +186,88 @@ test('aborting during a wait ends the shift as interrupted', async () => {
   const r = await s.go();
   assert.equal(r.reason, 'interrupted');
   assert.equal(r.exitCode, 130);
+});
+
+// --- what counts as a limit: only text the CLI produced
+
+test('assistant text quoting a limit is ignored; the run is judged on its result', async () => {
+  const said = (t) => ({ type: 'assistant', message: { content: [{ type: 'text', text: t }] }, parent_tool_use_id: null, session_id: SID });
+  const init = { type: 'system', subtype: 'init', session_id: SID };
+  const ok = { lines: [init, said('Banner now reads "You\'ve hit your session limit · resets 11pm"'), { type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: SID }], exitCode: 0 };
+  const s = setup({ steps: [ok] });
+  const r = await s.go();
+  assert.equal(r.reason, 'agent_finished');
+  assert.equal(s.calls.length, 1);
+});
+
+test('a successful run whose result quotes a limit message is still a success', async () => {
+  const init = { type: 'system', subtype: 'init', session_id: SID };
+  const res = { type: 'result', subtype: 'success', is_error: false, result: 'Added the "You’ve hit your usage limit. Try again later." toast.', session_id: SID };
+  const s = setup({ steps: [{ lines: [init, res], exitCode: 0 }] });
+  assert.equal((await s.go()).reason, 'agent_finished');
+});
+
+test('the old exit-0 "Claude AI usage limit reached|<epoch>" result is still a limit', async () => {
+  const init = { type: 'system', subtype: 'init', session_id: SID };
+  const epoch = Date.parse('2026-12-02T03:00:00Z') / 1000;
+  const res = { type: 'result', subtype: 'success', is_error: false, result: `Claude AI usage limit reached|${epoch}`, session_id: SID };
+  const s = setup({ steps: [{ lines: [init, res], exitCode: 0 }, claudeRun('success')] });
+  const r = await s.go();
+  assert.equal(r.reason, 'agent_finished');
+  assert.equal(s.calls.length, 2);
+});
+
+test('rejected rate_limit_event plus an auth failure is an error, not a limit', async () => {
+  const init = { type: 'system', subtype: 'init', session_id: SID };
+  const ev = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Date.parse('2026-12-02T03:00:00Z') / 1000 } };
+  const res = { type: 'result', subtype: 'success', is_error: true, result: 'Invalid API key · Please run /login', session_id: SID };
+  const s = setup({ steps: [{ lines: [init, ev, res], exitCode: 1 }] });
+  assert.equal((await s.go()).reason, 'agent_error');
+});
+
+test('a stop signal during the --done-when check never starts another run', async () => {
+  const controller = new AbortController();
+  const s = setup({ steps: [claudeRun('success')] });
+  // Abort while the check is "running": the check reports aborted.
+  const r = await runShift(
+    { agent: claude, prompt: 'p', cwd: s.dir, baseDir: s.dir, tz: 'UTC', doneWhen: 'npm test', signal: controller.signal },
+    {
+      clock: s.clock,
+      print: () => {},
+      runAgent: async ({ args, onLine }) => {
+        s.calls.push(args);
+        for (const l of claudeRun('success').lines) onLine(JSON.stringify(l));
+        return { exitCode: 0, stderr: '' };
+      },
+      runCheck: async () => {
+        controller.abort();
+        return { exitCode: 143, output: '', aborted: true };
+      },
+    },
+  );
+  assert.equal(r.reason, 'interrupted');
+  assert.equal(s.calls.length, 1);
+});
+
+test('codex with no thread id never resumes (no `--last` fallback)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gs-codex-'));
+  const calls = [];
+  const runAgent = async ({ args, onLine }) => {
+    calls.push(args);
+    onLine(JSON.stringify({ type: 'turn.completed', usage: {} }));
+    return { exitCode: 0, stderr: '' };
+  };
+  const r = await runShift(
+    { agent: codex, prompt: 'p', cwd: dir, baseDir: dir, tz: 'UTC', doneWhen: 'false' },
+    { clock: fakeClock(Date.now()), runAgent, runCheck: async () => ({ exitCode: 1, output: '' }), print: () => {} },
+  );
+  assert.equal(r.reason, 'no_session');
+  assert.equal(calls.length, 1);
+  assert.ok(!calls.flat().includes('--last'));
+});
+
+test('a malformed event line is logged and skipped, not fatal', async () => {
+  const lines = [{ type: 'system', subtype: 'init', session_id: SID }, { type: 'assistant', message: { content: [null, 5] } }, { type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: SID }];
+  const s = setup({ steps: [{ lines, exitCode: 0 }] });
+  assert.equal((await s.go()).reason, 'agent_finished');
 });
