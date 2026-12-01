@@ -67,14 +67,15 @@ npx graveyard-shift run --agent codex --until 07:30 --done-when "npm test" \
 npx graveyard-shift report
 ```
 
-The first argument after `--` is the prompt. Everything after the prompt goes to the agent unchanged.
+The first argument after `--` is the prompt. Everything after the prompt goes to the agent unchanged. The prompt itself is sent on the agent's stdin, so a prompt that starts with `-` or runs to many pages is fine.
 
-To watch it work without using a real agent or any usage:
+To watch a whole night play out without a real agent, an account or any usage (fake agent, fake clock, temp folder):
 
 ```sh
-git clone https://github.com/boscofoulsham/graveyard-shift && cd graveyard-shift
-bash scripts/demo.sh
+npx graveyard-shift demo
 ```
+
+For overnight runs, start it inside `tmux` or `screen` (or with `nohup`), so closing the terminal or dropping an SSH connection doesn't stop the shift.
 
 ### Permissions are yours to set
 
@@ -92,9 +93,12 @@ graveyard-shift run --agent <claude|codex> [options] -- "<prompt>" [agent args..
 
   --until <HH:MM>         don't start a resume after this local time
   --max-resumes <n>       stop after n resumes (default 10)
-  --done-when "<cmd>"     shell command; exit 0 means done. Checked after each run
-                          and before each wait. If the agent stops but the check
-                          fails, it is resumed with the check's last output lines.
+  --done-when "<cmd>"     shell command; exit 0 means done. Checked when the agent
+                          finishes a run and before each wait (not after an agent
+                          error, which ends the shift). If the agent finishes but
+                          the check fails, it is resumed with the check's last
+                          output lines.
+  --check-timeout <dur>   a check running longer than this counts as failed (default 30m)
   --resume-prompt <text>  what to send on resume
   --buffer <dur>          extra wait after the stated reset (default 2m)
   --backoff <dur>         first wait when no reset time is given (default 30m),
@@ -110,19 +114,21 @@ graveyard-shift run --agent <claude|codex> [options] -- "<prompt>" [agent args..
 graveyard-shift report [--all] [--json]
 ```
 
-Exit codes: `0` done, `1` agent error, `2` bad usage, `3` stopped by `--until`, `--max-resumes` or `--max-wait`, `130` Ctrl+C.
+Exit codes: `0` done, `1` agent error, `2` bad usage, `3` stopped by `--until`, `--max-resumes` or `--max-wait`, `130` Ctrl+C (`143` SIGTERM, `129` SIGHUP).
+
+Stopping: the first Ctrl+C asks the agent to stop (SIGINT), then sends SIGTERM after 3s and SIGKILL after 6s if it hasn't. A second Ctrl+C kills it straight away. Either way the agent's whole process group goes, so nothing is left running behind you.
 
 ## How it works
 
 1. It runs the agent headless and reads its JSON event stream:
-   - Claude Code: `claude -p "<prompt>" --output-format stream-json --verbose --session-id <uuid>`
-   - Codex: `codex exec --json "<prompt>"`, which reports the thread id in `thread.started`
-2. When the run ends, it decides between three outcomes: finished, usage limit, or some other error. Any other error stops the shift straight away.
+   - Claude Code: `claude -p --output-format stream-json --verbose --session-id <uuid>`, with the prompt on stdin
+   - Codex: `codex exec --json -`, with the prompt on stdin. Codex reports the thread id in `thread.started`.
+2. When the run ends, it decides between three outcomes: finished, usage limit, or some other error. Any other error stops the shift straight away. Only text the CLI itself produces counts as a usage limit: the result message, error events, stderr. What the model wrote doesn't count, so an agent editing rate-limit copy in your app won't be mistaken for one.
 3. On a usage limit, it reads the reset time from the message, adds a 2 minute buffer and sleeps until then. It sleeps in short steps and re-checks the wall clock, so a laptop that sleeps through the reset carries on when it wakes. If the message has no time, it backs off from 30 minutes, doubling up to 2 hours. It never retries within a minute.
 4. Then it resumes the same session with a short "carry on" prompt:
-   - Claude Code: `claude -p "<resume prompt>" --resume <session-id>`. `--continue` would not work, because it skips sessions created with `claude -p` ([CLI reference](https://code.claude.com/docs/en/cli-reference)).
-   - Codex: `codex exec --json [your options] resume <thread-id> "<resume prompt>"` ([non-interactive docs](https://learn.chatgpt.com/docs/non-interactive-mode)).
-5. Every event goes to `.graveyard-shift/log.jsonl`, and each run's raw output goes to `.graveyard-shift/runs/`. `report` turns the log into the summary above.
+   - Claude Code: `claude -p --resume <session-id>`. `--continue` would not work, because it skips sessions created with `claude -p` ([CLI reference](https://code.claude.com/docs/en/cli-reference)).
+   - Codex: `codex exec --json [your options] resume <thread-id> -` ([non-interactive docs](https://learn.chatgpt.com/docs/non-interactive-mode)). It never uses `resume --last`, which would pick up whatever Codex session is newest. If no thread id was seen, the shift stops.
+5. Every event goes to `.graveyard-shift/log.jsonl`. Each run's raw stdout and stderr go to `.graveyard-shift/runs/`. `report` turns the log into the summary above. The folder gets its own `.gitignore`, so an agent running `git add -A` won't commit your prompts and transcripts. If another shift is already running in the same folder, you get a warning.
 
 ### Limit messages it understands
 
@@ -154,22 +160,24 @@ Related projects, Claude Code only: [henryaj/autoclaude](https://github.com/henr
 
 - **Not yet run against a live usage limit.** A real limit can't be triggered on demand. The tests use a fake agent that prints the documented and publicly reported formats above. If either CLI changes its wording, the run is treated as an error and the shift stops. That fails safe, but it fails. Please open an issue with the exact text.
 - **What Claude Code puts on a usage-limit `result` in `-p` mode isn't documented** (for example `is_error` or `api_error_status`). graveyard-shift relies on the message text and the documented `rate_limit_event`. It assumes `resetsAt` is in epoch seconds, as `resets_at` is in the [status line docs](https://code.claude.com/docs/en/statusline), and also accepts milliseconds.
-- **Times with no zone are read in this machine's local zone.** Codex formats the time in local time (`with_timezone(&Local)` in its source). Claude Code's docs show local times, but this isn't stated outright.
+- **Times with no zone are read in this machine's local zone.** Codex formats the time in local time (`with_timezone(&Local)` in its source). Claude Code's docs show local times, but this isn't stated outright. Zone abbreviations such as `(BST)` or `(EST)` are ambiguous, so they are read as local time too. `UTC+9`-style offsets are understood. Half-hour offsets such as `GMT+5:30` aren't, so the shift backs off instead of guessing.
 - `--until` stops new resumes. It doesn't kill a run that is already going.
-- The machine has to stay awake. On macOS, wrap the command in `caffeinate -i`; on Linux, use `systemd-inhibit`.
+- The machine has to stay awake. On macOS, wrap the command in `caffeinate -i`; on Linux, use `systemd-inhibit`. Run it in `tmux`/`screen` or under `nohup`. A closed terminal sends SIGHUP, which ends the shift cleanly but ends it.
 - Each resume starts a new agent process and sends a short prompt, so a little usage goes on picking the task back up.
 - Only Claude Code and Codex CLI are supported. Gemini CLI, opencode and Cursor are not yet.
 - Tested on Linux and macOS. Windows is untested (spawning `claude.cmd` shims and quoting are likely to need work).
-- A prompt that starts with `-` may be read as a flag by the agent CLI. Start the prompt with a word instead.
+- Claude Code caps piped stdin at 10MB, so prompts larger than that are refused up front.
+- A second shift in the same folder only gets a warning, not a refusal. Two agents editing one tree will trip over each other.
+- `--resume-prompt` and the done-when follow-up prompt are fixed text. The agent decides what "carry on" means from its own session history.
 
 ## Development
 
 ```sh
-npm test         # unit + end-to-end tests, no network, no real agent
+npm test         # unit, end-to-end and adversarial review tests; no network, no real agent
 bash scripts/demo.sh
 ```
 
-The tests set `GRAVEYARD_SHIFT_FAKE_NOW` to run on a fake clock, and set `--bin test/fixtures/fake-agent.js` to stand in for `claude` and `codex`.
+The tests set `GRAVEYARD_SHIFT_FAKE_NOW` to run on a fake clock, and set `--bin test/fixtures/fake-agent.js` to stand in for `claude` and `codex`. `test/review/` holds tests from an independent review: they cover hostile agent output, signals, odd paths and time zones.
 
 ## Licence
 

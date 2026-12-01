@@ -34,9 +34,11 @@ test('paths: spaces, unicode, quotes and $() in the working folder and --dir', (
 
 test('paths: relative --bin is resolved against the working folder', () => {
   const dir = tmp();
-  copyFileSync(HOSTILE, join(dir, 'agent.js'));
-  chmodSync(join(dir, 'agent.js'), 0o755);
-  const r = runCli(['run', '--agent', 'claude', '--bin', './agent.js', '--', 'task'], { cwd: dir });
+  // .mjs: outside this package there is no "type": "module", and Node 18
+  // doesn't detect ESM syntax on its own (Node 22 does).
+  copyFileSync(HOSTILE, join(dir, 'agent.mjs'));
+  chmodSync(join(dir, 'agent.mjs'), 0o755);
+  const r = runCli(['run', '--agent', 'claude', '--bin', './agent.mjs', '--', 'task'], { cwd: dir });
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
