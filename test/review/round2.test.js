@@ -5,8 +5,8 @@
 // Uses a small scripted stub agent written to a temp folder: each invocation
 // runs one step of STUB_PLAN (JSON array; the last step repeats).
 //
-// Tests marked { todo } document a round-2 finding: they run, but a failure
-// doesn't fail `npm test`. Drop the todo once the finding is fixed.
+// The four round-2 findings (R2-1..R2-4) were first committed as { todo }
+// tests; they are fixed and now run as ordinary tests.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -154,7 +154,6 @@ test('H2: a limit line on stderr during a run that succeeded is ignored', () => 
 
 test(
   'R2-1: model summary quoting a limit, on a non-error result with a non-zero exit, is an error not a limit',
-  { todo: 'R2-1 (low): exit code alone makes the model-written result text count as CLI text' },
   () => {
     const r = run('claude', [{ out: [init, result(false, 'Added the banner "You\'ve hit your session limit · resets 3am".')], exit: 1 }, ok]);
     assert.equal(r.calls.length, 1, 'the model text was treated as a usage limit and the session was resumed');
@@ -171,7 +170,6 @@ test('H2: a non-numeric resetsAt on a rejected rate_limit_event falls back to th
 
 test(
   'R2-4: an absurd resetsAt (beyond the Date range) stops as wait_too_long, not internal_error',
-  { todo: 'R2-4 (low): new Date(1e20).toISOString() throws RangeError in the limit log line' },
   () => {
     const ev = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1e20 }, session_id: '$SID' };
     const r = run('claude', [{ out: [init, ev, result(true, LIMIT, { api_error_status: 429 })], exit: 1 }, ok]);
@@ -425,7 +423,6 @@ print(json.dumps({"code": code, "agentAlive": alive}))
 
 test(
   'R2-2: closing the terminal (SIGHUP + EIO on the tty) ends the shift cleanly and leaves no agent behind',
-  { todo: 'R2-2 (medium): stderr EIO after hang-up is rethrown by bin/graveyard-shift.js; the process dies before escalating' },
   (t) => {
     const r = hangUpTerminal();
     if (!r) return t.skip('python3 pty not available');
@@ -436,12 +433,11 @@ test(
 );
 
 test(
-  'R2-3: README says nohup keeps the shift alive when the terminal closes',
-  { todo: 'R2-3 (medium): Node resets SIGHUP to default and graveyard-shift handles it, so nohup does not help; fix the README or the code' },
+  'R2-3: with --ignore-hup, nohup keeps the shift alive when the terminal closes (builder fix: opt-in flag)',
   async () => {
     const dir = tmp('gs-r2-');
     const env = { ...baseEnv(dir, stubEnv(dir, [{ out: [init], hang: true }])), GRAVEYARD_SHIFT_FAKE_NOW: '' };
-    const child = spawn('nohup', [process.execPath, CLI, 'run', '--agent', 'claude', '--bin', STUB, '--', 'task'], { cwd: dir, env, stdio: 'ignore' });
+    const child = spawn('nohup', [process.execPath, CLI, 'run', '--agent', 'claude', '--ignore-hup', '--bin', STUB, '--', 'task'], { cwd: dir, env, stdio: 'ignore' });
     const agent = await fileNum(join(dir, 'stub', 'pid-1'));
     child.kill('SIGHUP'); // what the shell forwards to its jobs when the terminal goes away
     await sleep(1500);

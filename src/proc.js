@@ -27,7 +27,11 @@ function abortError() {
   return e;
 }
 
-/** Signal a child and everything in its process group. */
+/**
+ * Signal a child and everything in its process group. Callers signal a group
+ * whose leader has exited only in the same tick as its 'exit' event (or while
+ * it is known to have members), so the id can't have been reused by then.
+ */
 function killTree(child, signal) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
     // Leader gone; its group may still have members.
@@ -153,8 +157,6 @@ export function runAgentProcess({ bin, args, input, cwd, env, onLine, onStderr, 
       if (settled || !exited || !closedOut) return;
       clearTimeout(grace);
       cleanup();
-      // Anything left in the agent's process group is now unsupervised.
-      if (signal?.aborted) killTree(child, 'SIGKILL');
       resolve({ exitCode: exitCodeFor(exited.code, exited.signal), signal: exited.signal || null, stderr });
     };
     rl.on('close', () => {
@@ -163,6 +165,10 @@ export function runAgentProcess({ bin, args, input, cwd, env, onLine, onStderr, 
     });
     child.on('exit', (code, sig) => {
       exited = { code, signal: sig };
+      // After a stop request, anything left in the agent's group is
+      // unsupervised: kill it now, in the same tick the leader exits, so the
+      // group id can't have been reused yet.
+      if (signal?.aborted) killTree(child, 'SIGKILL');
       if (!closedOut) {
         grace = setTimeout(() => {
           // A background process still holds the pipes: stop reading them.
@@ -212,8 +218,6 @@ export function runCheck(command, { cwd, env, timeoutMs = 30 * 60_000, signal } 
       cancel();
       active.delete(child);
       signal?.removeEventListener('abort', onAbort);
-      // Don't leave the check's children (e.g. a watch-mode test runner) behind.
-      killTree(child, 'SIGKILL');
       resolve({ exitCode, output, aborted: !!signal?.aborted, timedOut });
     };
     child.on('error', (err) => {
@@ -221,7 +225,9 @@ export function runCheck(command, { cwd, env, timeoutMs = 30 * 60_000, signal } 
       end(127);
     });
     child.on('exit', (code, sig) => {
-      // Don't wait for grandchildren holding the pipes open.
+      // Stop leftovers (e.g. a watch-mode test runner) right now, while the
+      // group id is certainly still ours, then don't wait for them on the pipes.
+      killTree(child, 'SIGKILL');
       setTimeout(() => end(exitCodeFor(code, sig)), 200);
     });
     child.on('close', (code, sig) => end(exitCodeFor(code, sig)));

@@ -38,6 +38,7 @@
 // wrote: an agent working on rate-limit copy must not be mistaken for a limit.
 
 import { randomUUID } from 'node:crypto';
+import { LEGACY_LIMIT_RESULT } from './limits.js';
 
 const CLAUDE_OWNED = new Set([
   '-p', '--print', '--output-format', '--resume', '-r', '--continue', '-c', '--session-id',
@@ -157,11 +158,15 @@ export const claude = {
         const failed = exitCode !== 0 || !r || r.is_error === true || (r.subtype && r.subtype !== 'success');
         const resultText = str(r?.result);
         const errors = Array.isArray(r?.errors) ? r.errors.filter((e) => typeof e === 'string') : [];
+        // A non-error success result is the model's own summary, whatever the
+        // exit code. Only an error result is CLI text (plus the legacy form).
+        const resultIsCliText =
+          resultText && (r.is_error === true || (r.subtype && r.subtype !== 'success') || LEGACY_LIMIT_RESULT.test(resultText));
         return {
           sessionId: state.sessionId,
           failed,
           // Where a real limit message can appear, most trusted first.
-          limitTexts: [...(resultText ? [resultText] : []), ...errors, ...state.cliTexts],
+          limitTexts: [...(resultIsCliText ? [resultText] : []), ...errors, ...state.cliTexts],
           // What a successful run said; only the bare legacy limit form counts here.
           successText: !failed ? resultText : null,
           rateLimit: state.rateLimitRejected ? { resetsAt: state.rateLimitRejected.resetsAt ?? null } : null,

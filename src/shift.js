@@ -3,7 +3,7 @@
 // or a stop condition is met.
 
 import { join } from 'node:path';
-import { classifyLimitText, normaliseEpoch } from './limits.js';
+import { classifyLimitText, normaliseEpoch, LEGACY_LIMIT_RESULT } from './limits.js';
 import { formatClock, formatDuration, localTimeZone } from './time.js';
 import { runAgentProcess, runCheck as defaultRunCheck } from './proc.js';
 import { cut } from './agents.js';
@@ -71,9 +71,6 @@ export function planWait({ resetAt, now, consecutiveUnknown, opts }) {
   return { wakeAt: now + Math.max(backoff, opts.minWaitMs), source: 'backoff' };
 }
 
-// Older Claude Code printed this as the whole result of a run that otherwise
-// looked fine (anthropics/claude-code#3138). Anything longer is model output.
-const LEGACY_LIMIT_RESULT = /^\s*Claude AI usage limit reached\s*\|\s*\d{10,13}\s*$/;
 
 /**
  * Turn one finished agent process into an outcome:

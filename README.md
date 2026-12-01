@@ -67,7 +67,7 @@ npx graveyard-shift run --agent codex --until 07:30 --done-when "npm test" \
 npx graveyard-shift report
 ```
 
-The first argument after `--` is the prompt. Everything after the prompt goes to the agent unchanged. The prompt itself is sent on the agent's stdin, so a prompt that starts with `-` or runs to many pages is fine.
+The first argument after `--` is the prompt, so quote it. A bare word after it (`-- Fix the tests` unquoted) is refused. Everything after the prompt goes to the agent unchanged. The prompt itself is sent on the agent's stdin, so a prompt that starts with `-` or runs to many pages is fine.
 
 To watch a whole night play out without a real agent, an account or any usage (fake agent, fake clock, temp folder):
 
@@ -75,7 +75,7 @@ To watch a whole night play out without a real agent, an account or any usage (f
 npx graveyard-shift demo
 ```
 
-For overnight runs, start it inside `tmux` or `screen` (or with `nohup`), so closing the terminal or dropping an SSH connection doesn't stop the shift.
+For overnight runs, start it inside `tmux` or `screen`, so closing the terminal or dropping an SSH connection doesn't stop the shift. You can also run it as a service, with `systemd-run --user` on Linux or a launchd job on macOS. Plain `nohup` is not enough: Node resets SIGHUP at startup, so add `--ignore-hup` if you use `nohup` or `setsid`. Without that flag, a closed terminal ends the shift: the agent is stopped the same way as on Ctrl+C, and the log records how the shift ended.
 
 ### Permissions are yours to set
 
@@ -108,6 +108,7 @@ graveyard-shift run --agent <claude|codex> [options] -- "<prompt>" [agent args..
   --prompt / --prompt-file  the task, as an alternative to putting it after --
   --bin <path>            agent executable (default: claude / codex on PATH)
   --notify                desktop notification at the end (osascript / notify-send)
+  --ignore-hup            keep going when the terminal closes (for nohup / setsid)
   --raw                   print the agent's raw JSON lines
   --dir <path>            where .graveyard-shift/ lives (default: current dir)
 
@@ -162,7 +163,8 @@ Related projects, Claude Code only: [henryaj/autoclaude](https://github.com/henr
 - **What Claude Code puts on a usage-limit `result` in `-p` mode isn't documented** (for example `is_error` or `api_error_status`). graveyard-shift relies on the message text and the documented `rate_limit_event`. One API failure has been seen for real, an unauthenticated run of Claude Code 2.1.333 through graveyard-shift. It confirmed three things: the argv and the stdin prompt are accepted, `--session-id` is honoured, and the error text lands in `result` with `"is_error": true` and `"subtype": "success"`. That run hit an auth error, not a usage limit. It assumes `resetsAt` is in epoch seconds, as `resets_at` is in the [status line docs](https://code.claude.com/docs/en/statusline), and also accepts milliseconds.
 - **Times with no zone are read in this machine's local zone.** Codex formats the time in local time (`with_timezone(&Local)` in its source). Claude Code's docs show local times, but this isn't stated outright. Zone abbreviations such as `(BST)` or `(EST)` are ambiguous, so they are read as local time too. `UTC+9`-style offsets are understood. Half-hour offsets such as `GMT+5:30` aren't, so the shift backs off instead of guessing.
 - `--until` stops new resumes. It doesn't kill a run that is already going.
-- The machine has to stay awake. On macOS, wrap the command in `caffeinate -i`; on Linux, use `systemd-inhibit`. Run it in `tmux`/`screen` or under `nohup`. A closed terminal sends SIGHUP, which ends the shift cleanly but ends it.
+- The machine has to stay awake. On macOS, wrap the command in `caffeinate -i`; on Linux, use `systemd-inhibit`. Run it in `tmux`/`screen`, as a service (`systemd-run --user`, launchd), or with `nohup ... --ignore-hup`. A closed terminal without one of those ends the shift (exit 129). It still stops the agent's process group and writes the log.
+- The process-group handling (stopping the agent and everything it started) is tested on Linux. macOS runs the same code in CI, but only CI has exercised it there.
 - Each resume starts a new agent process and sends a short prompt, so a little usage goes on picking the task back up.
 - Only Claude Code and Codex CLI are supported. Gemini CLI, opencode and Cursor are not yet.
 - Tested on Linux and macOS. Windows is untested (spawning `claude.cmd` shims and quoting are likely to need work).

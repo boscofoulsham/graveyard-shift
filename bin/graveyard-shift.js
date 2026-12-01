@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { main } from '../src/cli.js';
 
-// A closed pipe (e.g. `| head`, or a log viewer that went away) must not kill
-// a shift that is minding an agent overnight. Keep going without output.
+// Losing our output must not kill a shift that is minding an agent: a closed
+// pipe (`| head`) gives EPIPE, a closed terminal or dropped SSH session gives
+// EIO/ENXIO. Keep going without output so the agent is still stopped
+// properly and shift_end is written.
+const LOST_OUTPUT = new Set(['EPIPE', 'EIO', 'ENXIO', 'ECONNRESET']);
 for (const stream of [process.stdout, process.stderr]) {
   stream.on('error', (err) => {
-    if (err.code !== 'EPIPE') throw err;
+    if (!LOST_OUTPUT.has(err.code)) throw err;
   });
 }
 

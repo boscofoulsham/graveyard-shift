@@ -1,4 +1,4 @@
-import { readFileSync, mkdtempSync, chmodSync, statSync } from 'node:fs';
+import { readFileSync, mkdtempSync, chmodSync, statSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +44,9 @@ run options
                           (default 30m)
   --bin <path>            agent executable (default: claude / codex on PATH)
   --notify                desktop notification when the shift ends
+  --ignore-hup            keep going when the terminal closes (SIGHUP); for
+                          nohup/setsid use. Output is dropped once the terminal
+                          is gone; read the log or run report later
   --raw                   print the agent's raw JSON lines
   --dir <path>            where .graveyard-shift/ lives (default: current dir)
 
@@ -65,7 +68,7 @@ const VALUE_FLAGS = new Set([
   '--agent', '--prompt', '--prompt-file', '--until', '--max-resumes', '--done-when', '--resume-prompt',
   '--buffer', '--backoff', '--max-backoff', '--max-wait', '--bin', '--dir', '--min-wait', '--check-timeout',
 ]);
-const BOOL_FLAGS = new Set(['--notify', '--raw', '--all', '--json', '--help', '-h', '--version', '-v']);
+const BOOL_FLAGS = new Set(['--notify', '--ignore-hup', '--raw', '--all', '--json', '--help', '-h', '--version', '-v']);
 
 export function parseArgs(argv) {
   const out = { _: [], flags: {}, passthrough: null };
@@ -110,6 +113,14 @@ export function buildRunOptions(parsed, { cwd, now, tz = localTimeZone() }) {
   if (prompt == null) {
     if (!userArgs.length) throw new UsageError('No prompt. Put it after --, e.g. graveyard-shift run --agent claude -- "fix the tests"');
     prompt = userArgs.shift();
+    // `-- Fix the tests` (unquoted) would send "Fix" as the prompt and hand
+    // "the tests" to the agent as stray arguments. Nothing valid starts the
+    // agent arguments with a bare word, so refuse.
+    if (userArgs.length && !userArgs[0].startsWith('-')) {
+      throw new UsageError(
+        `"${userArgs[0]}" follows the prompt but isn't a flag. Quote the whole prompt: -- "${[prompt, ...userArgs.slice(0, 3)].join(' ')}${userArgs.length > 3 ? ' …' : ''}"`,
+      );
+    }
   }
   if (!String(prompt).trim()) throw new UsageError('The prompt is empty.');
   if (agent.maxPromptBytes && Buffer.byteLength(prompt) > agent.maxPromptBytes) {
@@ -169,11 +180,12 @@ export function buildRunOptions(parsed, { cwd, now, tz = localTimeZone() }) {
     minWaitMs: Math.max(dur('--min-wait', DEFAULTS.minWaitMs), 60_000), // floor: never retry within a minute
     raw: !!f['--raw'],
     notify: !!f['--notify'],
+    ignoreHup: !!f['--ignore-hup'],
     tz,
   };
 }
 
-export async function main(argv, { cwd = process.cwd(), env = process.env, stdout = process.stdout, stderr = process.stderr } = {}) {
+export async function main(argv, { cwd = process.cwd(), env = process.env, stdout = process.stdout, stderr = process.stderr, isDemo = false } = {}) {
   const say = (s) => stdout.write(`${s}\n`);
   let parsed;
   try {
@@ -231,7 +243,11 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, stdou
     stderr.write(`\n[graveyard-shift] stopping (${sig === 'SIGINT' ? 'Ctrl+C' : sig} again to force)\n`);
     controller.abort();
   };
-  const handlers = Object.fromEntries(['SIGINT', 'SIGTERM', 'SIGHUP'].map((sig) => [sig, () => onSignal(sig)]));
+  const handled = opts.ignoreHup ? ['SIGINT', 'SIGTERM'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const handlers = Object.fromEntries(handled.map((sig) => [sig, () => onSignal(sig)]));
+  // Node resets SIGHUP to "terminate" at startup, so `nohup` alone doesn't
+  // protect us. --ignore-hup installs a handler that does nothing.
+  if (opts.ignoreHup) handlers.SIGHUP = () => {};
   for (const [sig, h] of Object.entries(handlers)) process.on(sig, h);
 
   if (opts.untilAt) say(`[graveyard-shift] no resumes after ${formatClock(opts.untilAt, clock.now(), opts.tz)}`);
@@ -251,7 +267,7 @@ export async function main(argv, { cwd = process.cwd(), env = process.env, stdou
   const shifts = shiftsFromEvents(readLog(opts.baseDir)).filter((s) => s.id === result.shift);
   say('');
   if (shifts[0]) say(formatShift(shifts[0], opts.tz));
-  say(`\nlog: ${result.logFile}`);
+  if (!isDemo) say(`\nlog: ${result.logFile}`);
   if (opts.notify) {
     notify('graveyard-shift', `${opts.agent.name}: ${reasonText(result.reason)} after ${result.attempts} run${result.attempts === 1 ? '' : 's'}`);
   }
@@ -273,14 +289,16 @@ async function demo({ env, stdout, stderr }) {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
   const tonight = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T23:10:00`; // local time
-  stdout.write(`Demo: a fake agent hits a usage limit at 23:10 and resets at 3am. The clock is fake, so the wait takes no time.\nNothing real is run and no usage is spent. Working folder: ${work}\n\n`);
-  return main(
+  stdout.write(`Demo: a fake agent hits a usage limit at 23:10 and resets at 3am. The clock is fake, so the wait takes no time.\nNothing real is run and no usage is spent. It runs in a temp folder that is removed afterwards.\n\n`);
+  try {
+    return await main(
     [
       'run', '--agent', 'claude', '--bin', fake, '--until', '07:00', '--done-when', 'test -f .fake/done.marker',
       '--', 'Fix the failing tests in src/', '--permission-mode', 'acceptEdits',
     ],
     {
       cwd: work,
+      isDemo: true,
       stdout,
       stderr,
       env: {
@@ -291,5 +309,9 @@ async function demo({ env, stdout, stderr }) {
         FAKE_RESET: '3am',
       },
     },
-  );
+    );
+  } finally {
+    // Only ever the temp folder this function just created.
+    rmSync(work, { recursive: true, force: true });
+  }
 }

@@ -97,10 +97,20 @@ function closeParen(phrase) {
 }
 
 /** Claude's resetsAt is a number; seconds per the statusline docs. Accept ms too. */
+// Anything later than this is nonsense (nanoseconds, a bug); clamp it so it
+// reads as "very far away" (the shift stops on --max-wait) instead of
+// producing an invalid Date.
+const MAX_EPOCH_MS = Date.UTC(9999, 11, 31);
+
 export function normaliseEpoch(n) {
   if (!Number.isFinite(n) || n <= 0) return null;
-  return n < 1e12 ? n * 1000 : n;
+  const ms = n < 1e12 ? n * 1000 : n;
+  return Math.min(ms, MAX_EPOCH_MS);
 }
+
+// Older Claude Code printed this as the whole result (anthropics/claude-code#3138).
+// The only result text that counts as a limit even on a non-error result.
+export const LEGACY_LIMIT_RESULT = /^\s*Claude AI usage limit reached\s*\|\s*\d{10,13}\s*$/;
 
 /**
  * Decide whether some agent output means "usage limit".

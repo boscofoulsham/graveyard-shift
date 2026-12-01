@@ -271,3 +271,21 @@ test('a malformed event line is logged and skipped, not fatal', async () => {
   const s = setup({ steps: [{ lines, exitCode: 0 }] });
   assert.equal((await s.go()).reason, 'agent_finished');
 });
+
+test('a non-error result quoting a limit, with a non-zero exit, is an error (model text)', async () => {
+  const init = { type: 'system', subtype: 'init', session_id: SID };
+  const res = { type: 'result', subtype: 'success', is_error: false, result: 'Added the banner "You\'ve hit your session limit · resets 3am".', session_id: SID };
+  const s = setup({ steps: [{ lines: [init, res], exitCode: 1 }] });
+  assert.equal((await s.go()).reason, 'agent_error');
+  assert.equal(s.calls.length, 1);
+});
+
+test('an absurd resetsAt is treated as far away (stop), not a crash', async () => {
+  const init = { type: 'system', subtype: 'init', session_id: SID };
+  const ev = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1e20 } };
+  const res = { type: 'result', subtype: 'success', is_error: true, result: "You've hit your session limit · resets 3am (UTC)", api_error_status: 429, session_id: SID };
+  const s = setup({ steps: [{ lines: [init, ev, res], exitCode: 1 }] });
+  const r = await s.go();
+  assert.equal(r.reason, 'wait_too_long');
+  assert.equal(r.exitCode, 3);
+});

@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,4 +171,23 @@ test('usage errors exit 2', () => {
   assert.equal(run(['run', '--agent', 'claude']).status, 2);
   assert.equal(run(['run', '--agent', 'claude', '--', 'x', '--output-format', 'json']).status, 2);
   assert.equal(run(['run', '--agent', 'claude', '--until', 'later', '--', 'x']).status, 2);
+});
+
+test('an unquoted multi-word prompt is refused, not split between stdin and argv', () => {
+  const r = run(['run', '--agent', 'claude', '--bin', FAKE, '--', 'Fix', 'the', 'tests']);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /Quote the whole prompt/);
+  assert.equal(r.calls.length, 0);
+  // Flags after a quoted prompt are still fine, including variadic values.
+  const ok = run(['run', '--agent', 'claude', '--bin', FAKE, '--', 'Fix the tests', '--allowedTools', 'Read', 'Edit']);
+  assert.equal(ok.status, 0, ok.stderr);
+});
+
+test('demo runs end to end and removes its temp folder', () => {
+  const before = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('graveyard-shift-demo-')));
+  const r = spawnSync(process.execPath, [CLI, 'demo'], { encoding: 'utf8', env: { ...process.env }, timeout: 30_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /done-when check passed/);
+  const after = readdirSync(tmpdir()).filter((n) => n.startsWith('graveyard-shift-demo-') && !before.has(n));
+  assert.deepEqual(after, []);
 });
