@@ -22,6 +22,7 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: npm install -g npm@latest
       - run: npm test
-      - run: npm publish --provenance --access public
+      # Stages the release; Bosco approves it with 2FA on npmjs.com > Staged Packages.
+      - run: npm stage publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
