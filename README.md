@@ -2,6 +2,8 @@
 
 Start a long task with Claude Code or Codex CLI before bed. When the agent stops on a usage limit, graveyard-shift waits for the reset and resumes the same session. It keeps doing that until the task is done or a stop condition is met.
 
+**Want to try it?** Follow the [Quick start](#quick-start-about-5-minutes).
+
 ## The problem
 
 You start a long job before bed. The agent hits its 5-hour limit at 1am and sits there until you get up. People have been asking for an auto-resume:
@@ -50,26 +52,87 @@ graveyard-shift report: claude shift started Tue 1 Dec 23:10
   #2  03:02 → 03:02  success
 ```
 
-## Quickstart
+## Quick start (about 5 minutes)
 
-You need Node 22+ and either `claude` or `codex` installed and logged in.
+You need [Node.js](https://nodejs.org/) 22 or newer and [Git](https://git-scm.com/downloads). The demo needs nothing else: no account and no API key. For a real run you also need [Claude Code](https://code.claude.com/docs/en/quickstart) or [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode), installed and signed in. graveyard-shift has no API key of its own. It uses your agent's login.
+
+### 1. Check your Node version
+
+```sh
+node --version
+```
+
+It should print `v22` or higher. If not, install the current LTS from [nodejs.org](https://nodejs.org/).
+
+### 2. Get the code
+
+```sh
+git clone https://github.com/boscofoulsham/graveyard-shift.git
+cd graveyard-shift
+npm install
+```
+
+There are no dependencies, so `npm install` finishes at once.
+
+### 3. Try it (no account needed)
+
+```sh
+node bin/graveyard-shift.js demo
+```
+
+A fake agent hits a usage limit at 23:10, the fake clock jumps to the reset, and the shift resumes and finishes. It takes about a second and nothing real is run. This is a real excerpt (the dates show whatever day you run it):
+
+```text
+[graveyard-shift] usage limit: You've hit your session limit · resets 3am (resets Tue 8 Dec 03:00)
+[graveyard-shift] waiting 3h 52m until Tue 8 Dec 03:02. Ctrl+C to stop.
+...
+  outcome   done-when check passed  [exit 0]
+  runs      2 (1 start + 1 resume)
+  limits    1 hit
+  waited    3h 52m over 1 wait
+```
+
+### 4. Run it on your own project
+
+Open a terminal in the project you want worked on, then run one of these. Replace the prompt and the `--done-when` command with your own.
 
 ```sh
 # Claude Code
 npx graveyard-shift run --agent claude --until 07:30 --done-when "npm test" \
-  -- "Fix the failing tests in src/" --permission-mode acceptEdits --allowedTools "Bash(npm test *)"
+  -- "YOUR-TASK, in quotes" --permission-mode acceptEdits --allowedTools "Bash(npm test *)"
 
 # Codex CLI
 npx graveyard-shift run --agent codex --until 07:30 --done-when "npm test" \
-  -- "Fix the failing tests in src/" --sandbox workspace-write
+  -- "YOUR-TASK, in quotes" --sandbox workspace-write
+```
 
-# Next morning
+`--until 07:30` means no new resume starts after 07:30 local time. `--done-when` is the command that tells it the job is finished. Try a small task first to check your agent's login and permissions.
+
+### 5. Read the report
+
+```sh
 npx graveyard-shift report
 ```
 
+This prints the summary of the last shift. Add `--all` for every shift, or `--json` for machine-readable output. The full log is in `.graveyard-shift/log.jsonl` in your project folder.
+
+### If something goes wrong
+
+| What you see | Why | Fix |
+| --- | --- | --- |
+| `graveyard-shift needs Node 22 or newer` | Your Node is too old. | Install Node 22+ from [nodejs.org](https://nodejs.org/), then try again. |
+| `could not find "claude" on PATH` (or `"codex"`) | The agent isn't installed, or is somewhere else. | Install it, or pass `--bin /path/to/agent`. |
+| `--agent is required (claude or codex)` | `run` needs to know which agent to use. | Add `--agent claude` or `--agent codex`. |
+| `"the" follows the prompt but isn't a flag` | The prompt isn't quoted. | Put the whole prompt in quotes after `--`. |
+| `agent stopped with an error that is not a usage limit` | The agent failed for another reason, such as not being signed in. This stops the shift on purpose. | Start the agent once by hand, sign in, check it works, then run again. Read the reason on the `#1` line of the report. |
+| The agent runs but changes nothing | In headless mode, edits and commands that need approval are denied. | Pass permission flags after the prompt. See [Permissions are yours to set](#permissions-are-yours-to-set). |
+| The shift stops at night, with exit code `3` | `--until`, `--max-resumes` or `--max-wait` was reached. | Raise the limit, or start a new shift. |
+
+## Running it overnight
+
 The first argument after `--` is the prompt, so quote it. A bare word after it (`-- Fix the tests` unquoted) is refused. Everything after the prompt goes to the agent unchanged. The prompt itself is sent on the agent's stdin, so a prompt that starts with `-` or runs to many pages is fine.
 
-To watch a whole night play out without a real agent, an account or any usage (fake agent, fake clock, temp folder):
+To watch a whole night play out again without a real agent, an account or any usage (fake agent, fake clock, temp folder):
 
 ```sh
 npx graveyard-shift demo
